@@ -24,6 +24,8 @@ from google.genai import types
 
 import time
 from google.genai import errors
+from dotenv import load_dotenv
+load_dotenv()
 
 # Models to try, in order. If one is busy (503) or not found (404), the
 # script moves to the next. Edit this list with names from AI Studio.
@@ -127,15 +129,17 @@ def answer(question: str) -> str:
                 contents=f"Documents:\n{context}\n\nQuestion: {question}",
                 config=types.GenerateContentConfig(
                     system_instruction=(
+                        
                         "Answer only from the provided documents. "
                         "Cite the source file in brackets. "
                         "If the documents don't contain the answer, say you don't know."
                     ),
+                    temperature=0,
                 ),
             )
             break
-        except (errors.ServerError, errors.ClientError) as e:
-            print(f"  {model} failed ({e.code}), trying next model...")
+        except Exception as e:
+            print(f"  {model} failed ({type(e).__name__}), trying next model...")
             time.sleep(2)
     else:
         return "All models failed. Wait a few minutes and run it again."
@@ -156,36 +160,44 @@ if __name__ == "__main__":
 
 
 
-
+# ---------------------------------------------------------------------------
+# EVAL: test set
+# ---------------------------------------------------------------------------
 TESTS = [
-    {"q": "What should I do if the upstream file is missing?", "source": "on_call.md"},
-    {"q": "When does the orders pipeline raise a missing file alert?", "source": "orders_pipeline.md"},
-    {"q": "What's the CEO's favorite color?", "source": None},
+    # normal questions
+    {"q": "What should I do if the upstream file is missing?", "source": "on_call.md", "must": "upstream team"},
+    {"q": "When does the orders pipeline raise a missing file alert?", "source": "orders_pipeline.md", "must": "3:00"},
+    {"q": "What time does the orders pipeline run?", "source": "orders_pipeline.md", "must": "2:00"},
+    {"q": "Where does the orders pipeline read raw files from?", "source": "orders_pipeline.md", "must": "S3"},
+    {"q": "What should on-call engineers check first?", "source": "on_call.md", "must": "dashboard"},
+    {"q": "How are incremental datasets checked?", "source": "completeness_checks.md", "must": "latest day"},
+    # reworded: different words from the docs
+    {"q": "Can I rerun without making duplicates?", "source": "on_call.md", "must": "MERGE"},
+    {"q": "How do we find order IDs that never made it to the final table?", "source": "completeness_checks.md", "must": "missing"},
+    {"q": "Where does the cleaned data end up?", "source": "orders_pipeline.md", "must": "trusted"},
+    # unanswerable: should say "I don't know"
+    {"q": "What's the CEO's favorite color?", "source": None, "must": "don't know"},
+    {"q": "What is the on-call engineer's phone number?", "source": None, "must": "don't know"},
 ]
 
-
-
-
+# ---------------------------------------------------------------------------
+# EVAL 1: retrieval. Did the right file show up in the top 3 chunks?
+# ---------------------------------------------------------------------------
+print("\n=== Retrieval ===")
 hits = 0
-for t in TESTS:
-    if t["source"] is None:
-        continue
+sourced = [t for t in TESTS if t["source"]]
+for t in sourced:
     res = collection.query(query_texts=[t["q"]], n_results=3)
     sources = [m["source"] for m in res["metadatas"][0]]
     ok = t["source"] in sources
     hits += ok
     print("PASS" if ok else "FAIL", t["q"], sources)
+print(f"Retrieval: {hits} out of {len(sourced)}")
 
-print(f"Retrieval: {hits} out of 2")
-
-
-
-TESTS = [
-    {"q": "What should I do if the upstream file is missing?", "source": "on_call.md", "must": "upstream team"},
-    {"q": "When does the orders pipeline raise a missing file alert?", "source": "orders_pipeline.md", "must": "3:00"},
-    {"q": "What's the CEO's favorite color?", "source": None, "must": "don't know"},
-]
-
+# ---------------------------------------------------------------------------
+# EVAL 2: answers. Does the answer contain the expected words?
+# ---------------------------------------------------------------------------
+print("\n=== Answers ===")
 correct = 0
 for t in TESTS:
     a = answer(t["q"])
